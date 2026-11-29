@@ -1,5 +1,7 @@
 # Ежедневная работа: VS Code / Pi, три модели
 
+**Актуализация 29.11.2026:** [паспорт v52](../Паспорт_лаборатории_v52.md), [MediaTranscriber runbook 57](57_MediaTranscriber.md). Launcher следует фактическому backend после boot; RAG retired. Boot Ollama и реальный Pi inference проверены, postboot REVALIDATE сохранён. ASR из Q27/Inkling при штатном допуске; Flash -> ASR ограничен swap. Ниже baseline 27.11, устаревшие сведения о RAG, launcher и postboot не применять.
+
 **При добавлении/замене моделей:** действовать по [ADR-036](../Решения/operational/ADR-036_Empirical_Model_Operation_Policy.md): сбор информации, минимальная проверка работоспособности через рабочий контур, затем эксплуатация. Отдельные испытания и бенчмарки не проводить.
 
 **Дата:** 27.11.2026. **Статус:** installed, bounded IDE functional acceptance PASS. Действует вместо исторического [E04 v3 daily](artifacts/mbip05-e04-v3/DAILY.md). Основание: [ADR-035](../Решения/operational/ADR-035_Three_Model_Daily_IDE_Operation.md), [паспорт v51](../Паспорт_лаборатории_v51.md).

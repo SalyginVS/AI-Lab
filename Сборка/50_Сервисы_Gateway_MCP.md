@@ -1,5 +1,7 @@
 # Восстановление Gateway, MCP, RAG и SearXNG
 
+**Актуализация 29.11.2026:** RAG выведен из эксплуатации (masked/inactive), embedding исключён из рабочего контура; Docker и SearXNG MCP сохранены. Gateway admission и upstream lifecycle дополнены для эксклюзивного ASR. См. [ADR-037](../Решения/operational/ADR-037_MediaTranscriber_Exclusive_ASR.md) и [паспорт v52](../Паспорт_лаборатории_v52.md). Старые RAG-процедуры ниже исторические; не восстанавливать RAG без нового решения владельца.
+
 Дополнение MBIP-05 E03-C (DRAFT): в будущем Strata default boot, Gateway/RAG — резерв Ollama, без изменения старых units/guards и данных. Legacy postboot остаётся отдельно; новый read-only readiness проверяет Strata, функциональный smoke отдельно и только при допуске. [Deployment](artifacts/mbip05/deployment/README.md), [reserve regression](artifacts/mbip05/E03-P.md). Сейчас Gateway/RAG inactive/enabled; Ollama Q27 — целевая модель, Q6 — резерв. Новый переход не допущен G0.
 
 Дополнение MBIP: Gateway/RAG требуют старый контур и временно останавливаются в Strata mode. Управление режимом и guards — [55](55_Strata_и_переключение_backend.md). После возврата Ollama дождаться HTTP до старта Gateway/RAG; postboot относится к основному режиму. Docker MCP/SearXNG MCP при переключении не затрагиваются.

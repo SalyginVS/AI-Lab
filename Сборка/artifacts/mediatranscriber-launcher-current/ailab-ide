@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# VS Code Pi launcher: follow verified actual backend and MBIP recovery.
+set -euo pipefail
+if [[ $# = 1 && $1 = --version ]]; then exec "$HOME/.local/bin/pi" "$@"; fi
+log="$HOME/.config/ailab-mbip05/ide-icon-diagnostics.log"
+(umask 077; touch "$log")
+{
+  printf '\nLAUNCH %s pid=%s cwd=%s\n' "$(date -Is)" "$$" "$PWD"
+  printf 'PATH=%s\nXDG_RUNTIME_DIR=%s\nTERM=%s\n' "$PATH" "${XDG_RUNTIME_DIR:-[unset]}" "${TERM:-[unset]}"
+  printf 'node=%s\n' "$(command -v node || true)"
+  printf 'bash=%s\n' "$(command -v bash || true)"
+} >>"$log"
+
+fail() {
+  printf 'CONNECT_FAILED rc=%s phase=%s\n' "$1" "${phase:-unknown}" >>"$log"
+  printf 'AI Lab: %s\nDiagnostics: %s\n' "$2" "$log" >&2
+  if [[ -t 0 && -t 1 ]]; then
+    read -r -p 'Press Enter to close this terminal. ' _ || true
+  fi
+  exit "$1"
+}
+
+# The controller owns recovery. Never cancel, renew, adopt or switch an ASR session here.
+# Allow for the 90-second owner lease plus controller tick and backend startup.
+deadline=$((SECONDS + 180))
+last_phase=
+while :; do
+  remaining=$((deadline - SECONDS))
+  (( remaining > 0 )) || fail 1 'LLM recovery not confirmed within 180 seconds; existing server state preserved.'
+  probe=$((remaining < 25 ? remaining : 25))
+  rc=0
+  output=$(timeout --kill-after=2s "${probe}s" "$HOME/.local/bin/ailab-mode" connect 2>&1) || rc=$?
+  printf '%s\n' "$output" >>"$log"
+  phase=$(python3 -c 'import json,sys
+lines=[x[len("ASR_STATE "):] for x in sys.stdin if x.startswith("ASR_STATE ")]
+try:
+    assert len(lines)==1
+    p=json.loads(lines[0])["phase"]
+    assert isinstance(p,str)
+    print(p)
+except (ValueError,KeyError,TypeError,AssertionError):
+    print("UNKNOWN")' <<<"$output")
+
+  case "$phase" in
+    LLM)
+      if (( rc == 0 )); then
+        printf 'CONNECT_PASS\nEXEC_PI\n' >>"$log"
+        [[ -z $last_phase ]] || printf 'AI Lab: LLM ready. Opening Pi.\n' >&2
+        exec "$HOME/.local/bin/ailab-pi" current "$@"
+      fi
+      fail "$rc" 'LLM backend readiness check failed.'
+      ;;
+    ASR_READY|ASR_BUSY|RUN_PENDING|ENTER_PENDING|ENTERING|LEAVE_PENDING|RESTORING)
+      # A valid transition may make the LLM readiness probe fail. Do not bypass it.
+      if [[ "$phase" != "$last_phase" ]]; then
+        printf 'WAIT_MBIP phase=%s\n' "$phase" >>"$log"
+        printf 'AI Lab: %s. Waiting for automatic LLM recovery (no session is cancelled).\n' "$phase" >&2
+        last_phase=$phase
+      fi
+      ;;
+    RECOVERY_REQUIRED)
+      fail 1 'MBIP reports RECOVERY_REQUIRED. No automatic intervention attempted.'
+      ;;
+    *)
+      fail 1 'Cannot verify MBIP state or server connection.'
+      ;;
+  esac
+  remaining=$((deadline - SECONDS))
+  (( remaining > 0 )) || fail 1 'LLM recovery not confirmed within 180 seconds; existing server state preserved.'
+  sleep "$((remaining < 3 ? remaining : 3))"
+done

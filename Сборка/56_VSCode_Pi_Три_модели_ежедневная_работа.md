@@ -1,5 +1,7 @@
 # Ежедневная работа: VS Code / Pi, три модели
 
+**Актуализация 05.12.2026:** [паспорт v53](../Паспорт_лаборатории_v53.md). Локальные модели через Copilot BYOK больше не используются (решение владельца); регистрацию Ollama удалили из VS Code User/chatLanguageModels.json. Не восстанавливать исторический BYOK endpoint. Pi остаётся штатным клиентом. При повторном открытии Pi после ASR launcher автоматически ожидает recovery до 180 s; см. [runbook 57](57_MediaTranscriber.md). Эталон [ailab-ide](artifacts/mediatranscriber-launcher-current/ailab-ide).
+
 **Актуализация 29.11.2026:** [паспорт v52](../Паспорт_лаборатории_v52.md), [MediaTranscriber runbook 57](57_MediaTranscriber.md). Launcher следует фактическому backend после boot; RAG retired. Boot Ollama и реальный Pi inference проверены, postboot REVALIDATE сохранён. ASR из Q27/Inkling при штатном допуске; Flash -> ASR ограничен swap. Ниже baseline 27.11, устаревшие сведения о RAG, launcher и postboot не применять.
 
 **При добавлении/замене моделей:** действовать по [ADR-036](../Решения/operational/ADR-036_Empirical_Model_Operation_Policy.md): сбор информации, минимальная проверка работоспособности через рабочий контур, затем эксплуатация. Отдельные испытания и бенчмарки не проводить.

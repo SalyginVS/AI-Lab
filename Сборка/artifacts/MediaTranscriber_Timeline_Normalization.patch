@@ -1,0 +1,135 @@
+--- a/I01/mediatranscriber.py
++++ b/I01/mediatranscriber.py
+@@ -149,6 +149,61 @@
+     if len(files)!=1 or files[0].suffix in (".part",".ytdl"): raise InputError("download incomplete")
+     return files[0],float(meta["duration"]),video_id
+ 
++# Conservative repair policy: small positive sample-exact gaps only.
++TIMELINE_MAX_GAP_SECONDS = .002
++TIMELINE_MAX_TOTAL_SECONDS = .010
++
++def timeline_padding(frames,sr,first):
++    """Map decoded frame coordinates to original sample positions; never trim."""
++    cursor=decoded=0; pads=[]; total_pad=0
++    for f in frames:
++        pts=float(f["best_effort_timestamp_time"]); n=int(f["nb_samples"])
++        exact=(pts-first)*sr; target=round(exact)
++        if abs(exact-target)>max(.0000011*sr,1e-6):
++            raise InputError("TIMELINE_UNVERIFIED: non-sample-aligned correction")
++        gap=target-cursor
++        if gap<0 or gap>round(sr*TIMELINE_MAX_GAP_SECONDS):
++            raise InputError("TIMELINE_UNVERIFIED: overlap or excessive gap")
++        if gap:
++            total_pad+=gap
++            if total_pad>round(sr*TIMELINE_MAX_TOTAL_SECONDS):
++                raise InputError("TIMELINE_UNVERIFIED: excessive total correction")
++            pads.append((decoded,gap))
++        cursor=target+n; decoded+=n
++    return pads,decoded,total_pad
++
++def padded_audio(a,ffmpeg,media,idx,sr,frames,first,wav):
++    pads,decoded,added=timeline_padding(frames,sr,first)
++    if not pads: raise InputError("TIMELINE_UNVERIFIED: unexplained discontinuity")
++    # Native-rate mono float PCM: downmix as usual, without resampling or trimming.
++    # Exact insertion is performed before the normal 16 kHz conversion.
++    raw=a.work/"timeline-native.f32"; fixed=a.work/"timeline-padded.f32"
++    if shutil.disk_usage(a.work).free<(decoded*2+added)*4+128*1024**2:
++        raise InputError("insufficient disk space for timeline correction")
++    a.cmd([ffmpeg,"-nostdin","-v","error","-xerror","-i",str(media),"-map","0:"+str(idx),
++           "-vn","-sn","-dn","-ac","1","-ar",str(sr),"-c:a","pcm_f32le","-f","f32le","-n",str(raw)])
++    if raw.stat().st_size!=decoded*4:
++        raise InputError("TIMELINE_UNVERIFIED: native decoded sample count")
++    with raw.open("rb") as src, fixed.open("xb") as dst:
++        cursor=0
++        for boundary,gap in pads+[(decoded,0)]:
++            remaining=(boundary-cursor)*4
++            while remaining:
++                a.check(); chunk=src.read(min(remaining,1024*1024))
++                if not chunk: raise InputError("TIMELINE_UNVERIFIED: short native PCM")
++                dst.write(chunk); remaining-=len(chunk)
++            dst.write(bytes(gap*4)); cursor=boundary
++        if src.read(1): raise InputError("TIMELINE_UNVERIFIED: excess native PCM")
++    if fixed.stat().st_size!=(decoded+added)*4:
++        raise InputError("TIMELINE_UNVERIFIED: padded sample count")
++    a.log("TIMELINE_NORMALIZED "+json.dumps({"policy":"positive-sample-exact-v1","rate":sr,
++        "offset_seconds":first,"decoded_samples":decoded,"inserted_samples":added,
++        "gaps":[{"decoded_sample":b,"inserted_samples":g} for b,g in pads]}))
++    a.cmd([ffmpeg,"-nostdin","-v","error","-xerror","-f","f32le","-ar",str(sr),"-ac","1",
++           "-i",str(fixed),"-ac","1","-ar","16000","-c:a","pcm_s16le","-n",str(wav)])
++    raw.unlink(); fixed.unlink()
++    return added
++
+ def prepare_audio(j,a):
+     a.state("PREPARING"); src=j["source"]
+     youtube=None
+@@ -177,25 +232,29 @@
+     if shutil.disk_usage(a.work).free<duration*32000*3+128*1024**2: raise InputError("insufficient disk space")
+     frames=readjson(a.capture([ffprobe,"-v","error","-select_streams",str(idx),"-show_frames",
+         "-show_entries","frame=best_effort_timestamp_time,nb_samples","-of","json",str(media)],"frames.json")).get("frames",[])
+-    first=end=None; total=0
++    first=end=None; total=0; discontinuity=False
+     for f in frames:
+         try: pts=float(f["best_effort_timestamp_time"]); n=int(f["nb_samples"])
+         except (ValueError,KeyError,TypeError) as e: raise InputError("TIMELINE_UNVERIFIED: missing decoded coordinates") from e
+         if not math.isfinite(pts) or n<=0: raise InputError("TIMELINE_UNVERIFIED: bad frame")
+         if first is None: first=pts
+-        if end is not None and abs(pts-end)>max(.0001,2/sr): raise InputError("TIMELINE_UNVERIFIED: discontinuity")
++        if end is not None and abs(pts-end)>max(.0001,2/sr): discontinuity=True
+         end=pts+n/sr; total+=n
+     if first is None or first<-.0001 or end>duration+.15: raise InputError("TIMELINE_UNVERIFIED: frame bounds")
+     wav=a.work/"audio.wav"
+-    a.cmd([ffmpeg,"-nostdin","-v","error","-xerror","-i",str(media),"-map","0:"+str(idx),
+-           "-vn","-sn","-dn","-ac","1","-ar","16000","-c:a","pcm_s16le","-n",str(wav)])
++    added=0
++    if discontinuity:
++        added=padded_audio(a,ffmpeg,media,idx,sr,frames,first,wav)
++    else:
++        a.cmd([ffmpeg,"-nostdin","-v","error","-xerror","-i",str(media),"-map","0:"+str(idx),
++               "-vn","-sn","-dn","-ac","1","-ar","16000","-c:a","pcm_s16le","-n",str(wav)])
+     with wave.open(str(wav),"rb") as w:
+         if (w.getnchannels(),w.getsampwidth(),w.getframerate(),w.getcomptype())!=(1,2,16000,"NONE"): raise RuntimeError("bad PCM")
+         count=w.getnframes(); consumed=0
+         while chunk:=w.readframes(65536): consumed+=len(chunk)
+         if consumed!=count*2: raise RuntimeError("truncated PCM")
+     seconds=count/16000
+-    if count<=0 or abs(seconds-total/sr)>.15 or abs(seconds-(end-first))>.15: raise InputError("TIMELINE_UNVERIFIED: sample count")
++    if count<=0 or abs(seconds-(total+added)/sr)>(.000125 if discontinuity else .15) or abs(seconds-(end-first))>(.000125 if discontinuity else .15): raise InputError("TIMELINE_UNVERIFIED: sample count")
+     if digest(media)!=source_sha or digest(a.yaml)!=yaml_sha: raise InputError("source or YAML changed")
+     m={"id":a.id,"profile":PROFILE,"revision":REV,"language":j["language"],"source_name":("youtube:"+youtube if youtube is not None else media.name),"source_sha256":source_sha,
+        "yaml_sha256":yaml_sha,"source_seconds":duration,"audio_stream":idx,"offset":max(0.,first-origin),"audio_samples":count,
+--- a/I01/test_i01_a.py
++++ b/I01/test_i01_a.py
+@@ -62,4 +62,21 @@
+     print("FIXTURE_PASS path="+str(root))
+ def test_lock(root):
+     with m.joblock(root): raise AssertionError("lock improperly acquired")
+-if __name__=="__main__": test()
++def test_timeline_padding():
++    def frames(gaps):
++        p=0; result=[]
++        for gap in gaps:
++            p+=gap
++            result.append({"best_effort_timestamp_time":format(p/48000,'.6f'),"nb_samples":960})
++            p+=960
++        return result
++    assert m.timeline_padding(frames([0,48,0]),48000,0)==([(960,48)],2880,48)
++    assert m.timeline_padding(frames([0,0]),48000,0)==([],1920,0)
++    for gaps in ([0,-1],[0,97],[0]+[96]*6):
++        reject(lambda: m.timeline_padding(frames(gaps),48000,0),m.InputError)
++    print("TIMELINE_UNIT_PASS")
++
++if __name__=="__main__":
++    test()
++    test_timeline_padding()
++
+--- a/I01-C/asr_client.py
++++ b/I01-C/asr_client.py
+@@ -6,7 +6,7 @@
+ from pathlib import Path
+ HOME=Path.home(); A=HOME/'MediaTranscriber/I01'; sys.path.insert(0,str(A))
+ import mediatranscriber as mt
+-PIN='38de4641701dfb8acfb02d5ade51fcbadb54b19b3ad554f6a33a69ebdb8c1d74'
++PIN='3feaf86e6db7bd89b3d5072e79eb1f705c62e98b7aab33bf7effa0322da78b85'
+ REMOTE_STATUS='/run/mbip-asr/status.json'; CAP=re.compile(r'[0-9a-f]{64}'); ID=re.compile(r'[0-9a-f]{32}')
+ ACTIONS={'asr-enter --drained','asr-heartbeat','asr-run','asr-cancel','asr-leave-q27','asr-leave-inkling','asr-leave-flash'}
+ 
